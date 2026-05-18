@@ -1,0 +1,429 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Truth Dungeon Maze</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:#0a0a0f;font-family:'Segoe UI',Arial,sans-serif;color:white;display:flex;flex-direction:column;align-items:center;padding:10px;min-height:100vh}
+#hdr{text-align:center;margin-bottom:8px}
+#hdr h1{font-size:20px;font-weight:700;letter-spacing:3px;color:#00ffe0;text-transform:uppercase}
+#hdr p{font-size:11px;color:#445;letter-spacing:1px;margin-top:2px}
+#hud{display:flex;gap:16px;margin-bottom:7px}
+.pill{background:#111822;border:1px solid #00ffe033;border-radius:20px;padding:4px 14px;font-size:12px;color:#00ffe0;letter-spacing:1px}
+canvas{display:block;background:#0d0d14;border:2px solid #00ffe022;border-radius:8px}
+#qwrap{width:820px;overflow:hidden;max-height:0;transition:max-height .3s}
+#qwrap.open{max-height:240px}
+#qbox{background:#0e131f;border:1.5px solid #00ffe066;border-radius:12px;padding:20px 28px;margin-top:10px;text-align:center}
+#qbox h2{color:#00ffe0;font-size:14px;letter-spacing:2px;margin-bottom:10px}
+#qtext{font-size:14px;line-height:1.7;color:#ccd;white-space:pre-wrap;margin-bottom:14px}
+.qbtns{display:flex;gap:10px;justify-content:center}
+.qbtn{padding:9px 26px;border:1.5px solid #00ffe055;background:#111d2a;border-radius:8px;color:#00ffe0;font-size:14px;font-weight:600;cursor:pointer;transition:background .12s}
+.qbtn:hover{background:#00ffe022;border-color:#00ffe0}
+#toast{background:#0e131f;border:1.5px solid #00ffe066;border-radius:8px;padding:8px 22px;font-size:13px;color:#00ffe0;opacity:0;transition:opacity .2s;margin-top:6px;min-height:30px;text-align:center}
+#toast.show{opacity:1}
+</style>
+</head>
+<body>
+<div id="hdr">
+  <h1>⚡ TRUTH DUNGEON MAZE</h1>
+  <p>Movimiento: W A S D &nbsp;|&nbsp; Llega a la META verde &nbsp;|&nbsp; Cuidado con las minas ocultas</p>
+</div>
+<div id="hud">
+  <div class="pill" id="lpill">Nivel 1</div>
+  <div class="pill" id="qpill">Pregunta 1 / 8</div>
+</div>
+<canvas id="game" width="820" height="480"></canvas>
+<div id="qwrap">
+  <div id="qbox">
+    <h2>FIREWALL LOGICO</h2>
+    <p id="qtext"></p>
+    <div class="qbtns">
+      <button class="qbtn" id="btnT">Verdadero</button>
+      <button class="qbtn" id="btnF">Falso</button>
+    </div>
+  </div>
+</div>
+<div id="toast"></div>
+
+<script>
+const canvas=document.getElementById("game");
+const ctx=canvas.getContext("2d");
+const W=canvas.width,H=canvas.height;
+const TILE=40,COLS=W/TILE,ROWS=H/TILE;
+
+const questions=[
+  {text:"Si p = verdadero y q = falso\n\np ∧ q",answer:false},
+  {text:"Si p = verdadero y q = falso\n\np ∨ q",answer:true},
+  {text:"Si p = verdadero\n\n¬p",answer:false},
+  {text:"Si p = verdadero y q = falso\n\np → q",answer:false},
+  {text:"Si p = falso y q = verdadero\n\np → q",answer:true},
+  {text:"Si p = verdadero y q = verdadero\n\n(p ∧ q) → p",answer:true},
+  {text:"Si p = falso y q = falso\n\np ∨ q",answer:false},
+  {text:"Si p = verdadero y q = falso\n\n¬p ∨ q",answer:false}
+];
+
+let level=1,curQ=0,paused=false,flashTimer=0,tick=0;
+const keys={};
+const player={x:1*TILE+9,y:1*TILE+9,size:22,speed:3.2};
+let wallSet=new Set(),mineCells=[],exitCell={c:18,r:10};
+
+function cellKey(c,r){return c+","+r;}
+
+/* BFS: verifica camino libre de spawn a salida */
+function hasPath(wSet,startC,startR,endC,endR){
+  const visited=new Set();
+  const queue=[[startC,startR]];
+  visited.add(cellKey(startC,startR));
+  const dx=[0,0,1,-1],dy=[1,-1,0,0];
+  while(queue.length){
+    const [c,r]=queue.shift();
+    if(c===endC&&r===endR)return true;
+    for(let i=0;i<4;i++){
+      const nc=c+dx[i],nr=r+dy[i];
+      if(nc<0||nc>=COLS||nr<0||nr>=ROWS)continue;
+      const k=cellKey(nc,nr);
+      if(!visited.has(k)&&!wSet.has(k)){
+        visited.add(k);
+        queue.push([nc,nr]);
+      }
+    }
+  }
+  return false;
+}
+
+/* Posición aleatoria para la META, lejos del spawn */
+function randomExit(){
+  const candidates=[];
+  // Zona derecha-baja
+  for(let c=Math.floor(COLS*0.55);c<COLS-1;c++){
+    for(let r=Math.floor(ROWS*0.5);r<ROWS-1;r++){
+      if((Math.abs(c-1)+Math.abs(r-1))>10) candidates.push({c,r});
+    }
+  }
+  // Zona derecha-alta
+  for(let c=Math.floor(COLS*0.65);c<COLS-1;c++){
+    for(let r=1;r<Math.floor(ROWS*0.45);r++){
+      if((Math.abs(c-1)+Math.abs(r-1))>10) candidates.push({c,r});
+    }
+  }
+  // Borde inferior centro-derecha
+  for(let c=Math.floor(COLS*0.4);c<COLS-1;c++){
+    candidates.push({c,r:ROWS-2});
+  }
+  const valid=candidates.filter(p=>p.c>=1&&p.c<COLS-1&&p.r>=1&&p.r<ROWS-1);
+  return valid[Math.floor(Math.random()*valid.length)]||{c:COLS-2,r:ROWS-2};
+}
+
+/* Zona protegida alrededor de spawn y salida */
+function buildForbidden(ex,er){
+  const f=new Set();
+  for(let dc=-2;dc<=2;dc++)for(let dr=-2;dr<=2;dr++){
+    f.add(cellKey(1+dc,1+dr));
+    f.add(cellKey(ex+dc,er+dr));
+  }
+  return f;
+}
+
+/* 6 patrones de muros aleatorios */
+function applyPattern(wSet,forbidden,density){
+  const patterns=[
+
+    // 1. Habitaciones con puertas
+    function(){
+      const rW=3+Math.floor(Math.random()*3);
+      const rH=2+Math.floor(Math.random()*2);
+      for(let rc=0;rc<3;rc++){
+        for(let rr=0;rr<2;rr++){
+          const ox=2+rc*(rW+2),oy=2+rr*(rH+2);
+          for(let dc=0;dc<=rW;dc++){
+            wSet.add(cellKey(ox+dc,oy));
+            wSet.add(cellKey(ox+dc,oy+rH));
+          }
+          for(let dr=1;dr<rH;dr++){
+            wSet.add(cellKey(ox,oy+dr));
+            wSet.add(cellKey(ox+rW,oy+dr));
+          }
+          // puerta aleatoria
+          const side=Math.floor(Math.random()*4);
+          if(side===0)wSet.delete(cellKey(ox+1+Math.floor(Math.random()*(rW-1)),oy));
+          else if(side===1)wSet.delete(cellKey(ox+1+Math.floor(Math.random()*(rW-1)),oy+rH));
+          else if(side===2)wSet.delete(cellKey(ox,oy+1+Math.floor(Math.random()*(rH-1))));
+          else wSet.delete(cellKey(ox+rW,oy+1+Math.floor(Math.random()*(rH-1))));
+        }
+      }
+    },
+
+    // 2. Serpentina horizontal
+    function(){
+      const step=2+Math.floor(Math.random()*2);
+      for(let r=step;r<ROWS-1;r+=step){
+        const gapStart=1+Math.floor(Math.random()*(COLS-4));
+        const gapLen=2+Math.floor(Math.random()*2);
+        for(let c=1;c<COLS-1;c++){
+          if(c<gapStart||c>=gapStart+gapLen) wSet.add(cellKey(c,r));
+        }
+      }
+    },
+
+    // 3. Columnas verticales con huecos
+    function(){
+      const step=3+Math.floor(Math.random()*2);
+      for(let c=step;c<COLS-1;c+=step){
+        const gap=1+Math.floor(Math.random()*(ROWS-3));
+        const gap2=gap+1+Math.floor(Math.random()*2);
+        for(let r=1;r<ROWS-1;r++){
+          if(r!==gap&&r!==gap2) wSet.add(cellKey(c,r));
+        }
+      }
+    },
+
+    // 4. Bloques dispersos aleatorios
+    function(){
+      const count=Math.floor(COLS*ROWS*density);
+      let tries=0;
+      while(wSet.size<count&&tries<count*8){
+        tries++;
+        const c=1+Math.floor(Math.random()*(COLS-2));
+        const r=1+Math.floor(Math.random()*(ROWS-2));
+        if(!forbidden.has(cellKey(c,r))) wSet.add(cellKey(c,r));
+      }
+    },
+
+    // 5. Cruz central + bloques aleatorios
+    function(){
+      const midC=Math.floor(COLS/2),midR=Math.floor(ROWS/2);
+      const gapH=1+Math.floor(Math.random()*2);
+      const gapV=1+Math.floor(Math.random()*2);
+      for(let c=1;c<COLS-1;c++){
+        if(Math.abs(c-midC)>gapH) wSet.add(cellKey(c,midR));
+      }
+      for(let r=1;r<ROWS-1;r++){
+        if(Math.abs(r-midR)>gapV) wSet.add(cellKey(midC,r));
+      }
+      for(let i=0;i<10;i++){
+        const c=2+Math.floor(Math.random()*(COLS-4));
+        const r=2+Math.floor(Math.random()*(ROWS-4));
+        wSet.add(cellKey(c,r));
+        wSet.add(cellKey(c+1,r));
+      }
+    },
+
+    // 6. Espiral aproximada
+    function(){
+      const cx=Math.floor(COLS/2),cy=Math.floor(ROWS/2);
+      for(let ring=1;ring<=3;ring++){
+        const r0=ring*2;
+        const gap=Math.floor(Math.random()*4);
+        for(let c=cx-r0;c<=cx+r0;c++){
+          if(Math.abs(c-(cx-r0+gap))>0) wSet.add(cellKey(c,cy-r0));
+          wSet.add(cellKey(c,cy+r0));
+        }
+        for(let r=cy-r0+1;r<cy+r0;r++){
+          wSet.add(cellKey(cx-r0,r));
+          if(Math.abs(r-(cy+gap))>0) wSet.add(cellKey(cx+r0,r));
+        }
+      }
+      // Extra bloques aleatorios por densidad de nivel
+      for(let i=0;i<level*2;i++){
+        const c=1+Math.floor(Math.random()*(COLS-2));
+        const r=1+Math.floor(Math.random()*(ROWS-2));
+        if(!forbidden.has(cellKey(c,r))) wSet.add(cellKey(c,r));
+      }
+    }
+  ];
+
+  const idx=Math.floor(Math.random()*patterns.length);
+  patterns[idx]();
+}
+
+function buildWalls(){
+  wallSet.clear();
+  exitCell=randomExit();
+
+  const forbidden=buildForbidden(exitCell.c,exitCell.r);
+  const density=Math.min(0.15+level*0.025,0.35);
+
+  let tries=0;
+  do{
+    wallSet.clear();
+    applyPattern(wallSet,forbidden,density);
+    // Limpiar zonas protegidas
+    for(const k of forbidden) wallSet.delete(k);
+    tries++;
+  }while(!hasPath(wallSet,1,1,exitCell.c,exitCell.r)&&tries<60);
+
+  // Fallback: laberinto vacío garantizado
+  if(!hasPath(wallSet,1,1,exitCell.c,exitCell.r)){
+    wallSet.clear();
+  }
+}
+
+function placeMines(){
+  mineCells=[];
+  const count=4+level;
+  const forbidden=buildForbidden(exitCell.c,exitCell.r);
+  let tries=0;
+  while(mineCells.length<count&&tries<1000){
+    tries++;
+    const c=1+Math.floor(Math.random()*(COLS-2));
+    const r=1+Math.floor(Math.random()*(ROWS-2));
+    const k=cellKey(c,r);
+    if(wallSet.has(k)||forbidden.has(k)||mineCells.some(m=>m.c===c&&m.r===r))continue;
+    mineCells.push({c,r});
+  }
+}
+
+function resetPlayer(){player.x=1*TILE+9;player.y=1*TILE+9;flashTimer=40;}
+
+document.addEventListener("keydown",e=>{
+  keys[e.key.toLowerCase()]=true;
+  if(["w","a","s","d"," "].includes(e.key.toLowerCase()))e.preventDefault();
+});
+document.addEventListener("keyup",e=>{keys[e.key.toLowerCase()]=false;});
+
+function move(){
+  if(paused)return;
+  const ox=player.x,oy=player.y;
+  if(keys["w"])player.y-=player.speed;
+  if(keys["s"])player.y+=player.speed;
+  if(keys["a"])player.x-=player.speed;
+  if(keys["d"])player.x+=player.speed;
+  player.x=Math.max(0,Math.min(W-player.size,player.x));
+  player.y=Math.max(0,Math.min(H-player.size,player.y));
+  const corners=[
+    [player.x,player.y],
+    [player.x+player.size-1,player.y],
+    [player.x,player.y+player.size-1],
+    [player.x+player.size-1,player.y+player.size-1]
+  ];
+  for(const [px,py] of corners){
+    const c=Math.floor(px/TILE),r=Math.floor(py/TILE);
+    if(wallSet.has(cellKey(c,r))){player.x=ox;player.y=oy;break;}
+  }
+}
+
+function checkMine(){
+  if(paused||flashTimer>0)return;
+  const pc=Math.floor((player.x+player.size/2)/TILE);
+  const pr=Math.floor((player.y+player.size/2)/TILE);
+  for(const m of mineCells){
+    if(m.c===pc&&m.r===pr){toast("MINA! Vuelves al inicio","#ff4455");resetPlayer();return;}
+  }
+}
+
+function checkExit(){
+  if(paused)return;
+  const ex=exitCell.c*TILE,ey=exitCell.r*TILE;
+  if(player.x<ex+TILE&&player.x+player.size>ex&&player.y<ey+TILE&&player.y+player.size>ey)openQ();
+}
+
+function openQ(){
+  paused=true;
+  document.getElementById("qtext").innerText=questions[curQ].text;
+  document.getElementById("qwrap").classList.add("open");
+}
+
+document.getElementById("btnT").onclick=()=>respond(true);
+document.getElementById("btnF").onclick=()=>respond(false);
+
+function respond(ans){
+  document.getElementById("qwrap").classList.remove("open");
+  paused=false;
+  if(ans===questions[curQ].answer){
+    toast("Correcto! Nivel superado","#00ffe0");
+    nextLevel();
+  }else{
+    toast("Incorrecto. Intenta de nuevo","#ff4455");
+    resetPlayer();
+  }
+}
+
+function nextLevel(){
+  level++;curQ++;
+  document.getElementById("lpill").textContent="Nivel "+level;
+  document.getElementById("qpill").textContent="Pregunta "+Math.min(curQ+1,8)+" / 8";
+  if(curQ>=questions.length){
+    setTimeout(()=>{
+      toast("GANASTE EL JUEGO! Reiniciando...","#ffd700");
+      level=1;curQ=0;
+      document.getElementById("lpill").textContent="Nivel 1";
+      document.getElementById("qpill").textContent="Pregunta 1 / 8";
+      buildWalls();placeMines();resetPlayer();
+    },500);
+    return;
+  }
+  buildWalls();placeMines();resetPlayer();
+}
+
+let toastTimer;
+function toast(msg,color){
+  const el=document.getElementById("toast");
+  el.textContent=msg;el.style.color=color;el.style.borderColor=color+"55";
+  el.classList.add("show");clearTimeout(toastTimer);
+  toastTimer=setTimeout(()=>el.classList.remove("show"),2400);
+}
+
+/* Flecha guía hacia la META */
+function drawArrow(){
+  const px=player.x+player.size/2,py=player.y+player.size/2;
+  const ex=exitCell.c*TILE+TILE/2,ey=exitCell.r*TILE+TILE/2;
+  const dist=Math.sqrt((ex-px)**2+(ey-py)**2);
+  if(dist<TILE*2.5)return;
+  const angle=Math.atan2(ey-py,ex-px);
+  const ax=px+Math.cos(angle)*30,ay=py+Math.sin(angle)*30;
+  ctx.save();
+  ctx.translate(ax,ay);ctx.rotate(angle);
+  ctx.beginPath();ctx.moveTo(10,0);ctx.lineTo(-6,-5);ctx.lineTo(-6,5);ctx.closePath();
+  ctx.fillStyle="rgba(0,255,200,0.45)";ctx.fill();
+  ctx.restore();
+}
+
+function drawGrid(){
+  ctx.strokeStyle="#151520";ctx.lineWidth=0.5;
+  for(let x=0;x<=W;x+=TILE){ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,H);ctx.stroke();}
+  for(let y=0;y<=H;y+=TILE){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(W,y);ctx.stroke();}
+}
+
+function drawWalls(){
+  for(const k of wallSet){
+    const [c,r]=k.split(",").map(Number);
+    ctx.fillStyle="#1a2236";ctx.fillRect(c*TILE,r*TILE,TILE,TILE);
+    ctx.strokeStyle="#253050";ctx.lineWidth=1;ctx.strokeRect(c*TILE,r*TILE,TILE,TILE);
+  }
+}
+
+function drawExit(){
+  const p=0.55+0.45*Math.sin(tick*0.07);
+  const ex=exitCell.c*TILE,ey=exitCell.r*TILE;
+  ctx.fillStyle=`rgb(0,${Math.floor(140+90*p)},70)`;ctx.fillRect(ex,ey,TILE,TILE);
+  ctx.strokeStyle=`rgba(0,255,100,${0.3+p*0.5})`;ctx.lineWidth=2;ctx.strokeRect(ex-1,ey-1,TILE+2,TILE+2);
+  ctx.fillStyle="white";ctx.font="bold 11px Arial";ctx.textAlign="center";
+  ctx.fillText("META",ex+TILE/2,ey+TILE/2+4);
+}
+
+function drawPlayer(){
+  if(flashTimer>0){flashTimer--;if(Math.floor(flashTimer/5)%2===1)return;}
+  const cx=player.x+player.size/2,cy=player.y+player.size/2;
+  ctx.beginPath();ctx.arc(cx,cy,player.size/2,0,Math.PI*2);
+  ctx.fillStyle="#00ffe0";ctx.fill();
+  ctx.strokeStyle="white";ctx.lineWidth=1.5;ctx.stroke();
+  ctx.fillStyle="#0a0a0f";
+  ctx.beginPath();ctx.arc(cx-3,cy-3,3,0,Math.PI*2);ctx.fill();
+  ctx.beginPath();ctx.arc(cx+5,cy-3,3,0,Math.PI*2);ctx.fill();
+}
+
+function loop(){
+  tick++;
+  ctx.clearRect(0,0,W,H);
+  drawGrid();drawWalls();drawExit();
+  move();checkMine();checkExit();
+  drawPlayer();drawArrow();
+  requestAnimationFrame(loop);
+}
+
+buildWalls();placeMines();loop();
+</script>
+</body>
+</html>
